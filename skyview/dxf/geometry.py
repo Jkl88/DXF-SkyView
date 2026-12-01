@@ -202,12 +202,62 @@ def _spline_path_from_points(points: list[QPointF]) -> QPainterPath | None:
     return path
 
 
-def spline_path_points(entity, flatten: float) -> list[QPointF]:
-    """Точки сплайна с отклонением ≤ flatten от кривой (без прореживания)."""
-    from ezdxf import path as ezdxf_path
 
-    ez_path = ezdxf_path.make_path(entity)
-    return [QPointF(v.x, _dxf_y(v.y)) for v in ez_path.flattening(distance=flatten)]
+
+def _spline_bspline(entity):
+    """Рациональный B-сплайн сущности по узлам и весам из файла (стандартная NURBS-оценка).
+
+    Так же считают ezdxf и CAD-программы; периодическая интерпретация даёт
+    другую кривую (расхождение до 2 мм), поэтому её не используем.
+    """
+    return entity.construction_tool()
+
+
+_SPLINE_POINT_BUDGET = 60_000  # максимум точек на один сплайн
+
+
+def _adaptive_spline_points(bs, t0: float, t1: float, eps: float) -> list[tuple[float, float]]:
+    """Точки B-сплайна на [t0, t1]: отрезок делится, пока середина не ближе eps к хорде."""
+
+    def point(t: float) -> tuple[float, float]:
+        v = bs.point(t)
+        return (v.x, v.y)
+
+    # Ограничения против «взрыва» точек на специально построенных сплайнах:
+    # глубина деления и общий бюджет точек на сплайн.
+    max_depth = 10
+    max_points = _SPLINE_POINT_BUDGET
+
+    def refine(ta, tb, pa, pb, depth, out):
+        tm = (ta + tb) / 2.0
+        pm = point(tm)
+        mx, my = (pa[0] + pb[0]) / 2.0, (pa[1] + pb[1]) / 2.0
+        over_budget = len(out) >= max_points
+        if depth < max_depth and not over_budget and math.hypot(pm[0] - mx, pm[1] - my) > eps:
+            refine(ta, tm, pa, pm, depth + 1, out)
+            refine(tm, tb, pm, pb, depth + 1, out)
+        else:
+            out.append(pb)
+
+    n0 = 256
+    ts = [t0 + (t1 - t0) * i / n0 for i in range(n0 + 1)]
+    pts = [point(t) for t in ts]
+    out: list[tuple[float, float]] = [pts[0]]
+    for i in range(n0):
+        refine(ts[i], ts[i + 1], pts[i], pts[i + 1], 0, out)
+    return out
+
+
+def spline_path_points(entity, flatten: float) -> list[QPointF]:
+    """Точки сплайна с отклонением ≤ flatten от кривой (адаптивное дробление B-сплайна)."""
+    bs = _spline_bspline(entity)
+    k = list(bs.knots())
+    order = bs.order
+    t0, t1 = k[order - 1], k[-order]
+    raw = _adaptive_spline_points(bs, t0, t1, flatten)
+    if entity.closed and raw and math.hypot(raw[-1][0] - raw[0][0], raw[-1][1] - raw[0][1]) > 1e-9:
+        raw.append(raw[0])  # замыкающий отрезок
+    return [QPointF(x, _dxf_y(y)) for x, y in raw]
 
 
 def _spline_path(entity, flatten: float) -> QPainterPath | None:
