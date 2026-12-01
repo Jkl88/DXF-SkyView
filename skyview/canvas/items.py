@@ -9,7 +9,7 @@ from PySide6.QtWidgets import QGraphicsItem, QGraphicsPathItem
 from skyview.canvas.screen_overlay import draw_screen_diamond
 from skyview.dxf.geometry import pick_distance_to_entity
 from skyview.dxf.loader import EntityRecord, make_pen
-from skyview.ui.theme import adjust_entity_color, guide_line_color, overlap_color
+from skyview.ui.theme import adjust_entity_color, guide_line_color, open_end_color, overlap_color
 from skyview.dxf.segments import nearest_pick_distance
 
 _OUTLINE_ONLY_TYPES = frozenset({"LWPOLYLINE", "POLYLINE"})
@@ -183,6 +183,35 @@ class OverlapItem(QGraphicsItem):
             cross.append(QLineF(p.x() - half, p.y() - half, p.x() + half, p.y() + half))
             cross.append(QLineF(p.x() - half, p.y() + half, p.x() + half, p.y() - half))
         painter.drawLines(cross)
+
+
+class OpenEndsItem(QGraphicsItem):
+    """Маркеры обрывов контура: оранжевые кольца постоянного размера на экране."""
+
+    _RING_PX = 7.0
+
+    def __init__(self, points) -> None:
+        super().__init__()
+        self._points = list(points)
+        self.setZValue(501)
+        self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+        self.setAcceptHoverEvents(False)
+
+    def boundingRect(self) -> QRectF:
+        # Размер маркера задан в пикселях экрана — охват не ограничиваем.
+        return QRectF(-1e7, -1e7, 2e7, 2e7)
+
+    def paint(self, painter, option, widget=None) -> None:
+        if not self._points:
+            return
+        lod = option.levelOfDetailFromTransform(painter.worldTransform())
+        radius = self._RING_PX / lod if lod > 0 else self._RING_PX
+        pen = QPen(open_end_color(), 2.0)
+        pen.setCosmetic(True)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        for p in self._points:
+            painter.drawEllipse(p, radius, radius)
 
 
 class SnapMarkerItem(QGraphicsItem):

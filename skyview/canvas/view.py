@@ -8,7 +8,7 @@ from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QDragEnterEvent, QDragMoveEvent, QDropEvent, QPainter, QWheelEvent
 from PySide6.QtWidgets import QApplication, QGraphicsPathItem, QGraphicsScene, QGraphicsView
 
-from skyview.canvas.items import DxfPathItem, OverlapItem, SnapMarkerItem
+from skyview.canvas.items import DxfPathItem, OpenEndsItem, OverlapItem, SnapMarkerItem
 from skyview.cad_files import is_cad_file
 from skyview.dxf.bounds import records_scene_bounds, records_size
 from skyview.dxf.loader import DxfDocument, EntityRecord
@@ -38,6 +38,7 @@ class DxfScene(QGraphicsScene):
         self._records_cache: list[EntityRecord] | None = None
         self._fill_item: QGraphicsPathItem | None = None
         self._overlap_item: OverlapItem | None = None
+        self._open_ends_item: OpenEndsItem | None = None
 
     def clear_all(self) -> None:
         for item in list(self._items):
@@ -47,6 +48,16 @@ class DxfScene(QGraphicsScene):
         self._snap_highlighted.clear()
         self._records_cache = None
         self.set_topology(None)
+        self.set_open_ends(None)
+
+    def set_open_ends(self, points) -> None:
+        """Маркеры обрывов контуров (None — убрать)."""
+        if self._open_ends_item is not None:
+            self.removeItem(self._open_ends_item)
+            self._open_ends_item = None
+        if points:
+            self._open_ends_item = OpenEndsItem(points)
+            self.addItem(self._open_ends_item)
 
     def set_topology(self, topo) -> None:
         """Заливка замкнутых деталей и красная подсветка наложений (по анализу топологии)."""
@@ -250,6 +261,8 @@ class DxfCanvas(QGraphicsView):
         self._doc: DxfDocument | None = None
         self._analysis_on = False  # заливка и наложения включаются кнопкой
         self._topology = None
+        self._closure_on = False  # маркеры обрывов контуров
+        self._closure_selected_only = False
         self._tool = "select"  # select | measure
         self._measure: MeasureOverlay | None = None
         self._snap_marker = SnapMarkerItem(dark)
@@ -312,6 +325,7 @@ class DxfCanvas(QGraphicsView):
         self._undo.clear()
         self._topology = None
         self._analysis_on = False
+        self._closure_on = False
         self._scene.set_topology(None)
         self._apply_render_quality(len(doc.records))
         self.setUpdatesEnabled(False)
@@ -747,8 +761,41 @@ class DxfCanvas(QGraphicsView):
         self._scene.set_topology(self._topology)
         return self._topology
 
+    @property
+    def closure_shown(self) -> bool:
+        return self._closure_on
+
+    @property
+    def closure_selected_only(self) -> bool:
+        """True — последняя проверка шла по выделению, а не по всему чертежу."""
+        return self._closure_selected_only
+
+    def check_closure(self) -> int:
+        """Проверить замкнутость контуров и показать обрывы.
+
+        Если объекты выделены — проверяются они, иначе весь чертёж.
+        Возвращает число найденных обрывов.
+        """
+        if self._doc is None:
+            return 0
+        from skyview.dxf.topology import find_open_ends
+
+        selected = self._scene.selected_items()
+        records = [item.record for item in selected] if selected else self._scene.all_records()
+        ends = find_open_ends(records)
+        self._closure_on = True
+        self._closure_selected_only = bool(selected)
+        self._scene.set_open_ends(ends)
+        return len(ends)
+
+    def clear_closure(self) -> None:
+        self._closure_on = False
+        self._scene.set_open_ends(None)
+
     def _invalidate_topology(self) -> None:
         """Геометрия изменилась: сбросить кэш; при включённом анализе пересчитать."""
+        if self._closure_on:
+            self.clear_closure()  # маркеры обрывов устарели
         self._topology = None
         if self._analysis_on:
             self._ensure_topology()

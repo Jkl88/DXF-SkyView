@@ -322,6 +322,51 @@ def _find_overlaps(segs: list[_Seg], tol: float, topo: Topology) -> None:
                 test(i, j)
 
 
+_CLOSURE_REL_TOL = 1e-4  # допуск совпадения концов — доля от размера чертежа
+
+
+def find_open_ends(records) -> list[QPointF]:
+    """Концы разомкнутых контуров: точки, к которым не примыкает другой конец.
+
+    Замкнутые объекты (окружности, замкнутые полилинии) не проверяются.
+    Допуск — 1e-4 размера чертежа, чтобы не считать обрывом стыки с погрешностью.
+    """
+    if not records:
+        return []
+    bounds = _records_bounds(records)
+    diag = math.hypot(bounds.width(), bounds.height())
+    tol = max(diag * _CLOSURE_REL_TOL, 1e-9)
+
+    ends: list[Point] = []
+    for sp in _extract_subpaths(records, 1e-9):
+        if not sp.closed:
+            ends.append(sp.points[0])
+            ends.append(sp.points[-1])
+
+    cell = max(tol * 2.0, 1e-9)
+    grid: dict[tuple[int, int], list[int]] = {}
+    for k, (x, y) in enumerate(ends):
+        grid.setdefault((math.floor(x / cell), math.floor(y / cell)), []).append(k)
+
+    open_ends: list[QPointF] = []
+    for k, (x, y) in enumerate(ends):
+        cx, cy = math.floor(x / cell), math.floor(y / cell)
+        matched = False
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for j in grid.get((cx + dx, cy + dy), ()):
+                    if j != k and _dist(x, y, ends[j][0], ends[j][1]) <= tol:
+                        matched = True
+                        break
+                if matched:
+                    break
+            if matched:
+                break
+        if not matched:
+            open_ends.append(QPointF(x, y))
+    return open_ends
+
+
 def _signed_area(pts: list[Point]) -> float:
     total = 0.0
     n = len(pts)

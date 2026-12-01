@@ -170,9 +170,28 @@ def _write_extension_association(
             winreg.SetValue(ow_key, app_id, winreg.REG_SZ, "")
 
 
+_USER_CHOICE_KEY = r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\{ext}\UserChoice"
+
+
+def _delete_user_choice(ext: str) -> None:
+    """Удалить выбор программы пользователя (UserChoice).
+
+    Windows берёт UserChoice раньше Software\\Classes, поэтому без его удаления
+    снятая ассоциация продолжает считаться активной. Значения UserChoice
+    защищены хешем, но сам ключ текущий пользователь удалить может.
+    """
+    import winreg
+
+    try:
+        winreg.DeleteKey(winreg.HKEY_CURRENT_USER, _USER_CHOICE_KEY.format(ext=ext))
+    except OSError:
+        pass
+
+
 def _unregister_extension(ext: str, prog_id: str) -> None:
     import winreg
 
+    _delete_user_choice(ext)
     _delete_registry_tree(winreg.HKEY_CURRENT_USER, rf"Software\Classes\{prog_id}")
     try:
         with winreg.OpenKey(
@@ -201,6 +220,9 @@ def register_dxf_association() -> tuple[bool, str]:
     try:
         _write_extension_association(".dxf", DXF_PROG_ID, DXF_FILE_TYPE_NAME, dxf_icon, exe)
         _write_extension_association(".dwg", DWG_PROG_ID, DWG_FILE_TYPE_NAME, dwg_icon, exe)
+        # Иначе старый выбор другой программы (UserChoice) перекроет нашу регистрацию.
+        _delete_user_choice(".dxf")
+        _delete_user_choice(".dwg")
 
         with winreg.CreateKey(
             winreg.HKEY_CURRENT_USER, rf"Software\Classes\{_app_prog_id()}"

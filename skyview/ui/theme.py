@@ -363,6 +363,11 @@ def part_fill_color(dark: bool | None = None) -> QColor:
     return QColor(120, 170, 255, 36) if dark else QColor(60, 110, 200, 40)
 
 
+def open_end_color() -> QColor:
+    """Цвет обрыва контура (отличается от красного наложения)."""
+    return QColor(255, 150, 0)
+
+
 def overlap_color() -> QColor:
     """Цвет подсветки реальных наложений контуров."""
     return QColor(255, 48, 48)

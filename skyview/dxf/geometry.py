@@ -11,9 +11,6 @@ from dataclasses import dataclass
 
 from skyview.dxf.segments import nearest_on_segment, to_qt
 
-_SPLINE_MAX_POINTS_DEFAULT = 64
-_SPLINE_MAX_POINTS_DENSE = 36
-_SPLINE_MAX_POINTS_HD = 128
 
 
 @dataclass(frozen=True)
@@ -50,6 +47,45 @@ def lod_profile(entity_count: int, spline_count: int) -> LodProfile:
     return LodProfile(36, 28, 8, 3, 6, 2, True)
 
 
+def simplify_polyline(points: list[QPointF], eps: float) -> list[QPointF]:
+    """Упрощение ломаной по Дугласу–Пекеру: отклонение от исходной ≤ eps.
+
+    В отличие от прореживания по индексу, геометрия не смещается дальше допуска.
+    """
+    n = len(points)
+    if n <= 2 or eps <= 0:
+        return list(points)
+    keep = [False] * n
+    keep[0] = keep[-1] = True
+    stack = [(0, n - 1)]
+    while stack:
+        a, b = stack.pop()
+        if b <= a + 1:
+            continue
+        pa, pb = points[a], points[b]
+        dx = pb.x() - pa.x()
+        dy = pb.y() - pa.y()
+        len_sq = dx * dx + dy * dy
+        worst = -1.0
+        worst_idx = -1
+        for i in range(a + 1, b):
+            p = points[i]
+            px = p.x() - pa.x()
+            py = p.y() - pa.y()
+            if len_sq < 1e-18:
+                d = math.hypot(px, py)
+            else:
+                d = abs(px * dy - py * dx) / math.sqrt(len_sq)
+            if d > worst:
+                worst = d
+                worst_idx = i
+        if worst > eps:
+            keep[worst_idx] = True
+            stack.append((a, worst_idx))
+            stack.append((worst_idx, b))
+    return [p for p, k in zip(points, keep) if k]
+
+
 def _subsample_points(points: list[QPointF], max_points: int) -> list[QPointF]:
     if len(points) <= max_points:
         return points
@@ -82,10 +118,6 @@ def simplify_qpainter_path(path: QPainterPath, max_points: int = 32) -> QPainter
     reduced = _subsample_points(points, max_points)
     result = _spline_path_from_points(reduced)
     return result if result is not None else simplified
-
-
-def _spline_max_points(entity_count: int, spline_count: int) -> int:
-    return lod_profile(entity_count, spline_count).spline_lod
 
 
 def _dxf_y(y: float) -> float:
@@ -170,23 +202,22 @@ def _spline_path_from_points(points: list[QPointF]) -> QPainterPath | None:
     return path
 
 
-def _spline_path(entity, flatten: float, max_points: int) -> QPainterPath | None:
-    return _spline_path_from_points(spline_path_points(entity, flatten, max_points))
-
-
-def spline_path_points(entity, flatten: float, max_points: int) -> list[QPointF]:
+def spline_path_points(entity, flatten: float) -> list[QPointF]:
+    """Точки сплайна с отклонением ≤ flatten от кривой (без прореживания)."""
     from ezdxf import path as ezdxf_path
 
     ez_path = ezdxf_path.make_path(entity)
-    verts = [QPointF(v.x, _dxf_y(v.y)) for v in ez_path.flattening(distance=flatten)]
-    return _subsample_points(verts, max_points)
+    return [QPointF(v.x, _dxf_y(v.y)) for v in ez_path.flattening(distance=flatten)]
+
+
+def _spline_path(entity, flatten: float) -> QPainterPath | None:
+    points = simplify_polyline(spline_path_points(entity, flatten), flatten * 0.5)
+    return _spline_path_from_points(points)
 
 
 def entity_to_qpainter_path(
     entity,
     flatten: float,
-    *,
-    spline_max_points: int = _SPLINE_MAX_POINTS_DEFAULT,
 ) -> QPainterPath | None:
     """Построить QPainterPath; для простых типов — без flatten."""
     dxftype = entity.dxftype()
@@ -197,7 +228,7 @@ def entity_to_qpainter_path(
     if dxftype == "ARC":
         return _arc_path(entity)
     if dxftype == "SPLINE":
-        return _spline_path(entity, flatten, spline_max_points)
+        return _spline_path(entity, flatten)
 
     from ezdxf import path as ezdxf_path
 

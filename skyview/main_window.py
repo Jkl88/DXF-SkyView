@@ -433,6 +433,7 @@ class MainWindow(QMainWindow):
         self._assoc_act.setChecked(is_dxf_associated() or is_dwg_associated())
         self._assoc_act.triggered.connect(self._toggle_dxf_association)
         file_menu.addAction(self._assoc_act)
+        file_menu.aboutToShow.connect(self._sync_assoc_action)
 
         file_menu.addSeparator()
 
@@ -465,6 +466,11 @@ class MainWindow(QMainWindow):
         self._merge_layers_act = QAction("Объединить слои в «0»", self)
         self._merge_layers_act.triggered.connect(self._merge_layers)
         view_menu.addAction(self._merge_layers_act)
+
+        self._closure_act = QAction("Проверить замкнутость контуров", self)
+        self._closure_act.setCheckable(True)
+        self._closure_act.triggered.connect(self._toggle_closure)
+        view_menu.addAction(self._closure_act)
 
         snap_act = QAction("Привязки…", self)
         snap_act.triggered.connect(self._open_snap_settings)
@@ -532,6 +538,16 @@ class MainWindow(QMainWindow):
         self._merge_btn.clicked.connect(self._merge_layers)
         toolbar.addWidget(self._merge_btn)
 
+        self._closure_btn = QToolButton()
+        _style_emoji_toolbutton(self._closure_btn, "🔗")
+        self._closure_btn.setToolTip(
+            "Проверить замкнутость контуров (выделенные объекты или весь чертёж)"
+        )
+        self._closure_btn.setCheckable(True)
+        self._closure_btn.setEnabled(False)
+        self._closure_btn.clicked.connect(self._toggle_closure)
+        toolbar.addWidget(self._closure_btn)
+
     def _maybe_add_edit_toolbar_button(self) -> None:
         if self._edit_btn is not None or self._toolbar is None:
             return
@@ -558,14 +574,18 @@ class MainWindow(QMainWindow):
         if canvas is not None:
             canvas.fit_to_view()
 
+    def _sync_assoc_action(self) -> None:
+        """Галочка отражает реальное состояние реестра."""
+        self._assoc_act.blockSignals(True)
+        self._assoc_act.setChecked(is_dxf_associated() or is_dwg_associated())
+        self._assoc_act.blockSignals(False)
+
     def _toggle_dxf_association(self, checked: bool) -> None:
         if checked:
             ok, message = register_dxf_association()
         else:
             ok, message = unregister_dxf_association()
-        self._assoc_act.blockSignals(True)
-        self._assoc_act.setChecked(is_dxf_associated() or is_dwg_associated())
-        self._assoc_act.blockSignals(False)
+        self._sync_assoc_action()
         if ok:
             QMessageBox.information(self, "Ассоциация файлов", message)
         else:
@@ -1044,6 +1064,27 @@ class MainWindow(QMainWindow):
 
         self._merge_btn.setEnabled(has_doc)
         self._merge_layers_act.setEnabled(has_doc)
+
+        shown = has_doc and canvas.closure_shown
+        self._closure_btn.setEnabled(has_doc)
+        self._closure_btn.setChecked(shown)
+        self._closure_act.setEnabled(has_doc)
+        self._closure_act.setChecked(shown)
+
+    def _toggle_closure(self, checked: bool = False) -> None:
+        canvas = self._active_canvas()
+        if canvas is None or canvas.document is None:
+            return
+        if not checked:
+            canvas.clear_closure()
+        else:
+            count = canvas.check_closure()
+            scope = "выделенных объектов" if canvas.closure_selected_only else "чертежа"
+            if count:
+                self._status.showMessage(f"Обрывов контуров в {scope}: {count} (отмечены оранжевым)")
+            else:
+                self._status.showMessage(f"Обрывов в {scope} не найдено — контуры замкнуты")
+        self._update_overlap_controls()
 
     def _toggle_analysis(self, checked: bool = False) -> None:
         canvas = self._active_canvas()

@@ -14,10 +14,10 @@ from pathlib import Path
 from skyview.dxf.bounds import entity_scene_bounds, records_dxf_extents
 from skyview.dxf.geometry import (
     LodProfile,
-    _subsample_points,
     _spline_path_from_points,
     entity_to_qpainter_path,
     lod_profile,
+    simplify_polyline,
     simplify_qpainter_path,
     spline_path_points,
 )
@@ -250,10 +250,12 @@ def _make_record(entity, doc, flatten: float, *, profile: LodProfile) -> EntityR
     dxftype = entity.dxftype()
 
     if dxftype == "SPLINE":
-        points_hd = spline_path_points(entity, flatten, profile.spline_hd)
-        points_vis = _subsample_points(points_hd, profile.spline_visible)
-        points_lod = _subsample_points(points_hd, profile.spline_lod)
-        points_mini = _subsample_points(points_hd, profile.spline_minimal)
+        # Видимая кривая — с допуском flatten/2 (без искажения формы);
+        # для LOD вне экрана допуск больше, для миниатюры — ещё больше.
+        points_hd = spline_path_points(entity, flatten)
+        points_vis = simplify_polyline(points_hd, flatten * 0.5)
+        points_lod = simplify_polyline(points_hd, flatten * 4.0)
+        points_mini = simplify_polyline(points_hd, flatten * 10.0)
         qp_vis = _spline_path_from_points(points_vis)
         qp_lod = _spline_path_from_points(points_lod)
         qp_mini = _spline_path_from_points(points_mini)
@@ -276,11 +278,7 @@ def _make_record(entity, doc, flatten: float, *, profile: LodProfile) -> EntityR
         ]
         return rec
 
-    qp = entity_to_qpainter_path(
-        entity,
-        flatten,
-        spline_max_points=profile.spline_lod,
-    )
+    qp = entity_to_qpainter_path(entity, flatten)
     if qp is None or qp.isEmpty():
         ezdxf, ezdxf_path = _import_ezdxf()
         try:
