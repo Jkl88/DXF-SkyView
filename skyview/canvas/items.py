@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPointF, Qt
+from PySide6.QtCore import QLineF, QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QPainter, QPainterPathStroker, QPen
 from PySide6.QtWidgets import QGraphicsItem, QGraphicsPathItem
 
 from skyview.canvas.screen_overlay import draw_screen_diamond
 from skyview.dxf.geometry import pick_distance_to_entity
 from skyview.dxf.loader import EntityRecord, make_pen
-from skyview.ui.theme import adjust_entity_color, guide_line_color
+from skyview.ui.theme import adjust_entity_color, guide_line_color, overlap_color
 from skyview.dxf.segments import nearest_pick_distance
 
 _OUTLINE_ONLY_TYPES = frozenset({"LWPOLYLINE", "POLYLINE"})
@@ -145,6 +145,44 @@ class DxfPathItem(QGraphicsPathItem):
             pts = _entity_centers(self.record)
         for pt in pts:
             draw_screen_diamond(painter, pt, size=4.0)
+
+
+class OverlapItem(QGraphicsItem):
+    """Красная подсветка наложений: участки совпадения и маркеры пересечений.
+
+    Маркеры рисуются в пикселях экрана, поэтому не зависят от масштаба.
+    Элемент не перехватывает мышь.
+    """
+
+    _MARKER_PX = 6.0
+
+    def __init__(self, topo) -> None:
+        super().__init__()
+        self._segments = [QLineF(a, b) for a, b in topo.overlap_segments]
+        self._points = list(topo.overlap_points)
+        self.setZValue(500)
+        self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+        self.setAcceptHoverEvents(False)
+
+    def boundingRect(self) -> QRectF:
+        # Маркеры имеют постоянный размер на экране, поэтому охват — без ограничения.
+        return QRectF(-1e7, -1e7, 2e7, 2e7)
+
+    def paint(self, painter, option, widget=None) -> None:
+        pen = QPen(overlap_color(), 2.0)
+        pen.setCosmetic(True)
+        painter.setPen(pen)
+        if self._segments:
+            painter.drawLines(self._segments)
+        if not self._points:
+            return
+        lod = option.levelOfDetailFromTransform(painter.worldTransform())
+        half = self._MARKER_PX / lod if lod > 0 else self._MARKER_PX
+        cross: list[QLineF] = []
+        for p in self._points:
+            cross.append(QLineF(p.x() - half, p.y() - half, p.x() + half, p.y() + half))
+            cross.append(QLineF(p.x() - half, p.y() + half, p.x() + half, p.y() - half))
+        painter.drawLines(cross)
 
 
 class SnapMarkerItem(QGraphicsItem):

@@ -356,6 +356,18 @@ def overlay_text_color(dark: bool | None = None) -> QColor:
     return QColor(220, 220, 220) if dark else QColor(60, 64, 80)
 
 
+def part_fill_color(dark: bool | None = None) -> QColor:
+    """Почти прозрачная заливка замкнутых деталей (отверстия вычитаются геометрией)."""
+    if dark is None:
+        dark = is_dark_mode()
+    return QColor(120, 170, 255, 36) if dark else QColor(60, 110, 200, 40)
+
+
+def overlap_color() -> QColor:
+    """Цвет подсветки реальных наложений контуров."""
+    return QColor(255, 48, 48)
+
+
 def guide_line_color(dark: bool | None = None) -> QColor:
     if dark is None:
         dark = is_dark_mode()

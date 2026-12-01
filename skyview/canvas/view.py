@@ -5,10 +5,10 @@ from __future__ import annotations
 import math
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QDragEnterEvent, QDragMoveEvent, QDropEvent, QPainter, QWheelEvent
-from PySide6.QtWidgets import QGraphicsScene, QGraphicsView
+from PySide6.QtGui import QBrush, QColor, QDragEnterEvent, QDragMoveEvent, QDropEvent, QPainter, QWheelEvent
+from PySide6.QtWidgets import QApplication, QGraphicsPathItem, QGraphicsScene, QGraphicsView
 
-from skyview.canvas.items import DxfPathItem, SnapMarkerItem
+from skyview.canvas.items import DxfPathItem, OverlapItem, SnapMarkerItem
 from skyview.cad_files import is_cad_file
 from skyview.dxf.bounds import records_scene_bounds, records_size
 from skyview.dxf.loader import DxfDocument, EntityRecord
@@ -23,7 +23,7 @@ from skyview.tools.snap import SNAP_LABELS, SnapEngine, SnapMode, SnapSettings
 from skyview.tools.undo import UndoStack
 from skyview.ui.bounds_overlay import BoundsOverlayWidget
 from skyview.ui.scale_bar import ScaleBarWidget
-from skyview.ui.theme import canvas_background
+from skyview.ui.theme import canvas_background, part_fill_color
 
 
 class DxfScene(QGraphicsScene):
@@ -36,6 +36,8 @@ class DxfScene(QGraphicsScene):
         self._selected: set[DxfPathItem] = set()
         self._snap_highlighted: list[DxfPathItem] = []
         self._records_cache: list[EntityRecord] | None = None
+        self._fill_item: QGraphicsPathItem | None = None
+        self._overlap_item: OverlapItem | None = None
 
     def clear_all(self) -> None:
         for item in list(self._items):
@@ -44,6 +46,29 @@ class DxfScene(QGraphicsScene):
         self._selected.clear()
         self._snap_highlighted.clear()
         self._records_cache = None
+        self.set_topology(None)
+
+    def set_topology(self, topo) -> None:
+        """Заливка замкнутых деталей и красная подсветка наложений (по анализу топологии)."""
+        if self._fill_item is not None:
+            self.removeItem(self._fill_item)
+            self._fill_item = None
+        if self._overlap_item is not None:
+            self.removeItem(self._overlap_item)
+            self._overlap_item = None
+        if topo is None:
+            return
+        if not topo.fill_path.isEmpty():
+            fill = QGraphicsPathItem(topo.fill_path)
+            fill.setPen(Qt.PenStyle.NoPen)
+            fill.setBrush(QBrush(part_fill_color(self._dark)))
+            fill.setZValue(-10)
+            fill.setAcceptedMouseButtons(Qt.MouseButton.NoButton)  # не выделяется и не ловит мышь
+            self.addItem(fill)
+            self._fill_item = fill
+        if topo.has_overlaps:
+            self._overlap_item = OverlapItem(topo)
+            self.addItem(self._overlap_item)
 
     def item_by_handle(self, handle: str) -> DxfPathItem | None:
         for item in self._items:
@@ -124,6 +149,8 @@ class DxfScene(QGraphicsScene):
     def set_dark_mode(self, dark: bool) -> None:
         self._dark = dark
         self.setBackgroundBrush(canvas_background(dark))
+        if self._fill_item is not None:
+            self._fill_item.setBrush(QBrush(part_fill_color(dark)))
         for item in self._items:
             item.set_dark_mode(dark)
 
@@ -221,6 +248,8 @@ class DxfCanvas(QGraphicsView):
         self._snap_engine = SnapEngine(snap_settings)
         self._undo = UndoStack()
         self._doc: DxfDocument | None = None
+        self._analysis_on = False  # заливка и наложения включаются кнопкой
+        self._topology = None
         self._tool = "select"  # select | measure
         self._measure: MeasureOverlay | None = None
         self._snap_marker = SnapMarkerItem(dark)
@@ -281,6 +310,9 @@ class DxfCanvas(QGraphicsView):
     def load_document(self, doc: DxfDocument) -> None:
         self._doc = doc
         self._undo.clear()
+        self._topology = None
+        self._analysis_on = False
+        self._scene.set_topology(None)
         self._apply_render_quality(len(doc.records))
         self.setUpdatesEnabled(False)
         try:
@@ -687,12 +719,79 @@ class DxfCanvas(QGraphicsView):
         self._update_bounds_overlay()
         self.selection_changed.emit(records)
 
+    @property
+    def analysis_enabled(self) -> bool:
+        return self._analysis_on
+
+    def set_analysis_enabled(self, on: bool) -> None:
+        """Включить заливку и проверку наложений (считаются только по запросу)."""
+        self._analysis_on = bool(on) and self._doc is not None
+        if self._analysis_on:
+            self._ensure_topology()
+        else:
+            self._topology = None
+            self._scene.set_topology(None)
+
+    def _ensure_topology(self):
+        """Результат анализа: из кэша, либо посчитанный сейчас (только когда включено)."""
+        if not self._analysis_on or self._doc is None:
+            return None
+        if self._topology is None:
+            from skyview.dxf.topology import analyze_topology
+
+            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            try:
+                self._topology = analyze_topology(self._scene.all_records())
+            finally:
+                QApplication.restoreOverrideCursor()
+        self._scene.set_topology(self._topology)
+        return self._topology
+
+    def _invalidate_topology(self) -> None:
+        """Геометрия изменилась: сбросить кэш; при включённом анализе пересчитать."""
+        self._topology = None
+        if self._analysis_on:
+            self._ensure_topology()
+
+    def merge_layers_to_zero(self):
+        """Перенести все объекты на слой «0» и удалить остальные слои (без отмены)."""
+        if self._doc is None:
+            return None
+        from skyview.dxf import layers as layer_ops
+
+        result = layer_ops.merge_layers_to_zero(self._doc, self._scene.all_records())
+        self._scene.invalidate_records_cache()
+        self._snap_engine.set_records(self._scene.all_records())
+        self._invalidate_topology()
+        self._emit_selection()
+        self.document_modified.emit()
+        return result
+
+    def overlap_count(self) -> int:
+        """Число объектов, участвующих в наложениях (0, если анализ выключен)."""
+        topo = self._ensure_topology()
+        if topo is None:
+            return 0
+        return len(topo.overlap_handles)
+
+    def delete_overlaps(self) -> int:
+        """Удалить объекты, участвующие в наложениях (отменяется через Ctrl+Z)."""
+        topo = self._ensure_topology()
+        if topo is None or not topo.overlap_handles:
+            return 0
+        handles = topo.overlap_handles
+        items = [item for item in self._scene.all_items() if item.record.handle in handles]
+        self._scene.set_selection(items)
+        self._emit_selection()
+        return self.delete_selected()
+
     def delete_selected(self) -> int:
         removed = self._scene.remove_selected()
         if removed:
             self._undo.push_delete(removed)
             remaining = [item.record for item in self._scene.all_items()]
             self._snap_engine.set_records(remaining)
+            self._invalidate_topology()
             self._emit_selection()
             self.document_modified.emit()
         return len(removed)
@@ -717,6 +816,7 @@ class DxfCanvas(QGraphicsView):
         item.setPath(item.record.path)
         self._scene.invalidate_records_cache()
         self._snap_engine.set_records(self._scene.all_records())
+        self._invalidate_topology()
         self._update_bounds_overlay()
         self._emit_selection()
         self.document_modified.emit()
@@ -729,6 +829,7 @@ class DxfCanvas(QGraphicsView):
         self._scene.restore_records(action.records)
         remaining = [item.record for item in self._scene.all_items()]
         self._snap_engine.set_records(remaining)
+        self._invalidate_topology()
         self._emit_selection()
         self.document_modified.emit()
         return len(action.records)

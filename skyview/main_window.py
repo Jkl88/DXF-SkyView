@@ -272,6 +272,7 @@ class MainWindow(QMainWindow):
 
     def _on_tab_changed(self, _index: int) -> None:
         self._connect_active_canvas()
+        self._update_overlap_controls()
         tab = self._active_tab()
         if tab is None:
             self._properties.show_empty()
@@ -451,6 +452,20 @@ class MainWindow(QMainWindow):
         undo_act.triggered.connect(self._undo_delete)
         view_menu.addAction(undo_act)
 
+        view_menu.addSeparator()
+        self._analysis_act = QAction("Заливка и проверка наложений", self)
+        self._analysis_act.setCheckable(True)
+        self._analysis_act.triggered.connect(self._toggle_analysis)
+        view_menu.addAction(self._analysis_act)
+
+        self._delete_overlaps_act = QAction("Удалить наложения", self)
+        self._delete_overlaps_act.triggered.connect(self._delete_overlaps)
+        view_menu.addAction(self._delete_overlaps_act)
+
+        self._merge_layers_act = QAction("Объединить слои в «0»", self)
+        self._merge_layers_act.triggered.connect(self._merge_layers)
+        view_menu.addAction(self._merge_layers_act)
+
         snap_act = QAction("Привязки…", self)
         snap_act.triggered.connect(self._open_snap_settings)
         view_menu.addAction(snap_act)
@@ -494,6 +509,28 @@ class MainWindow(QMainWindow):
         self._measure_btn.setCheckable(True)
         self._measure_btn.clicked.connect(self._toggle_measure)
         toolbar.addWidget(self._measure_btn)
+
+        self._analysis_btn = QToolButton()
+        _style_emoji_toolbutton(self._analysis_btn, "🎨")
+        self._analysis_btn.setToolTip("Заливка деталей и проверка наложений")
+        self._analysis_btn.setCheckable(True)
+        self._analysis_btn.setEnabled(False)
+        self._analysis_btn.clicked.connect(self._toggle_analysis)
+        toolbar.addWidget(self._analysis_btn)
+
+        self._overlap_btn = QToolButton()
+        _style_emoji_toolbutton(self._overlap_btn, "🗑")
+        self._overlap_btn.setToolTip("Удалить наложения")
+        self._overlap_btn.setEnabled(False)
+        self._overlap_btn.clicked.connect(self._delete_overlaps)
+        toolbar.addWidget(self._overlap_btn)
+
+        self._merge_btn = QToolButton()
+        _style_emoji_toolbutton(self._merge_btn, "🧱")
+        self._merge_btn.setToolTip("Объединить все слои в слой «0»")
+        self._merge_btn.setEnabled(False)
+        self._merge_btn.clicked.connect(self._merge_layers)
+        toolbar.addWidget(self._merge_btn)
 
     def _maybe_add_edit_toolbar_button(self) -> None:
         if self._edit_btn is not None or self._toolbar is None:
@@ -877,6 +914,7 @@ class MainWindow(QMainWindow):
         return self._save_file_as_for_tab(tab)
 
     def _on_selection_changed(self, records: list) -> None:
+        self._update_overlap_controls()
         if records:
             props = [r.get_properties() for r in records]
             self._properties.show_properties(props)
@@ -987,6 +1025,68 @@ class MainWindow(QMainWindow):
         restored = canvas.undo_delete()
         if restored:
             self._status.showMessage(f"Восстановлено объектов: {restored}")
+
+    def _update_overlap_controls(self) -> None:
+        if not hasattr(self, "_overlap_btn"):
+            return
+        canvas = self._active_canvas()
+        has_doc = canvas is not None and canvas.document is not None
+        analysis_on = has_doc and canvas.analysis_enabled
+        overlaps = canvas.overlap_count() if analysis_on else 0
+
+        self._analysis_btn.setEnabled(has_doc)
+        self._analysis_btn.setChecked(analysis_on)
+        self._analysis_act.setEnabled(has_doc)
+        self._analysis_act.setChecked(analysis_on)
+
+        self._overlap_btn.setEnabled(overlaps > 0)
+        self._delete_overlaps_act.setEnabled(overlaps > 0)
+
+        self._merge_btn.setEnabled(has_doc)
+        self._merge_layers_act.setEnabled(has_doc)
+
+    def _toggle_analysis(self, checked: bool = False) -> None:
+        canvas = self._active_canvas()
+        if canvas is None or canvas.document is None:
+            return
+        canvas.set_analysis_enabled(checked)
+        if checked:
+            count = canvas.overlap_count()
+            self._status.showMessage(
+                f"Наложений объектов: {count}" if count else "Наложений не найдено"
+            )
+        self._update_overlap_controls()
+
+    def _delete_overlaps(self) -> None:
+        canvas = self._active_canvas()
+        if canvas is None:
+            return
+        removed = canvas.delete_overlaps()
+        if removed:
+            self._status.showMessage(f"Удалено объектов в наложениях: {removed}")
+        self._update_overlap_controls()
+
+    def _merge_layers(self) -> None:
+        canvas = self._active_canvas()
+        if canvas is None or canvas.document is None:
+            return
+        answer = QMessageBox.question(
+            self,
+            "Объединить слои",
+            "Все объекты будут перенесены на слой «0», а остальные слои удалены.\n"
+            "Это действие нельзя отменить (Ctrl+Z). Продолжить?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        result = canvas.merge_layers_to_zero()
+        if result is not None:
+            removed = len(result.removed_layers)
+            self._status.showMessage(
+                f"Объектов перенесено на «0»: {result.moved}, слоёв удалено: {removed}"
+            )
+        self._update_overlap_controls()
 
     def _exit_measure_mode(self) -> None:
         if not self._measure_btn.isChecked():
